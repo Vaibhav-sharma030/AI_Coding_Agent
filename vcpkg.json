@@ -1,0 +1,8 @@
+{
+    "name": "claude-code",
+    "version": "1.0.0",
+    "dependencies": [
+        "cpr",
+        "nlohmann-json"
+    ]
+}
