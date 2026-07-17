@@ -33,8 +33,32 @@ int main(int argc, char* argv[]) {
 
     json request_body = {
         {"model", "openai/gpt-oss-20b:free"},
+
         {"messages", json::array({
-            {{"role", "user"}, {"content", prompt}}
+            {
+                {"role", "user"},
+                {"content", prompt}
+            }
+        })},
+
+        {"tools", json::array({
+            {
+                {"type", "function"},
+                {"function", {
+                    {"name", "Read"},
+                    {"description", "Read the contents of a file from the filesystem"},
+                    {"parameters", {
+                        {"type", "object"},
+                        {"properties", {
+                            {"file_path", {
+                                {"type", "string"},
+                                {"description", "The path of the file to read"}
+                            }}
+                        }},
+                        {"required", json::array({"file_path"})}
+                    }}
+                }}
+            }
         })}
     };
 
@@ -62,8 +86,12 @@ int main(int argc, char* argv[]) {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
     std::cerr << "Logs from your program will appear here!" << std::endl;
 
-    // TODO: Uncomment the line below to pass the first stage
-    std::cout << result["choices"][0]["message"]["content"].get<std::string>();
+    if (result["choices"][0]["message"]["content"].is_string()) {
+        std::cout << result["choices"][0]["message"]["content"].get<std::string>();
+    }
+    else {
+        std::cout << "Tool call requested\n";
+    }
 
     return 0;
 }
