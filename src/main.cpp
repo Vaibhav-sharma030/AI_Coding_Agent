@@ -1,96 +1,307 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <fstream>
+#include <sstream>
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
 
-int main(int argc, char* argv[]) {
-    if (argc < 3 || std::string(argv[1]) != "-p") {
-        std::cerr << "Expected first argument to be '-p'" << std::endl;
-        return 1;
+
+// Read Tool implementation
+std::string read_file(const std::string& path)
+{
+    std::ifstream file(path);
+
+    if(!file.is_open())
+    {
+        return "Error: Cannot open file";
     }
 
-    std::string prompt = argv[2];
 
-    if (prompt.empty()) {
-        std::cerr << "Prompt must not be empty" << std::endl;
-        return 1;
+    std::stringstream buffer;
+
+    buffer << file.rdbuf();
+    return buffer.str();
+}
+
+
+// Write Tool implementation
+std::string write_file(
+    const std::string& path,
+    const std::string& content)
+{
+    std::ofstream file(path);
+
+    if(!file.is_open())
+        return "Error: Cannot create file";
+
+    file << content;
+
+    return "File written successfully";
+}
+
+
+// Bash Tool implementation
+std::string run_bash(
+    const std::string& command)
+{
+    char buffer[256];
+
+    std::string result;
+
+    FILE* pipe =
+        _popen((command + " 2>&1").c_str(),"r");
+
+    if(!pipe)
+        return "Error: Failed to execute command";
+
+    while(fgets(buffer,sizeof(buffer),pipe))
+    {
+        result += buffer;
     }
 
-    const char* api_key_env = std::getenv("OPENROUTER_API_KEY");
-    const char* base_url_env = std::getenv("OPENROUTER_BASE_URL");
+    _pclose(pipe);
 
-    std::string api_key = api_key_env ? api_key_env : "";
-    std::string base_url = base_url_env ? base_url_env : "https://openrouter.ai/api/v1";
-
-    if (api_key.empty()) {
-        std::cerr << "OPENROUTER_API_KEY is not set" << std::endl;
-        return 1;
+    if(result.empty())
+    {
+        return "Command executed successfully.";
     }
 
-    json request_body = {
-        {"model", "openai/gpt-oss-20b:free"},
+    return result;
+}
 
-        {"messages", json::array({
-            {
-                {"role", "user"},
-                {"content", prompt}
-            }
-        })},
+
+json execute_tool(json tool)
+{
+    std::string tool_name = tool["function"]["name"];
+
+    json args = json::parse(tool["function"]["arguments"].get<std::string>());
+
+    if(tool_name=="Read")
+    {
+        std::string path = args["file_path"];
+
+        std::string content = read_file(path);
+
+        return {
+            {"role", "tool"},
+            {"tool_call_id", tool["id"]},
+            {"content", content}
+        };
+    }
+
+    else if(tool_name=="Write")
+    {
+        std::string path =
+            args["file_path"];
+
+        std::string content =
+            args["content"];
+
+        return {
+
+            {"role","tool"},
+            {"tool_call_id",tool["id"]},
+            {"content",
+            write_file(path,content)}
+
+        };
+    }
+
+    else if(tool_name=="Bash")
+    {
+        std::string command =
+            args["command"];
+
+        return {
+
+            {"role","tool"},
+            {"tool_call_id",tool["id"]},
+            {"content",
+            run_bash(command)}
+
+        };
+    }
+
+    return {
+        {"role", "tool"},
+        {"tool_call_id", tool["id"]},
+        {"content", "Unknown tool"}
+
+    };
+
+}
+
+
+
+// LLM calling 
+json call_llm(json messages)
+{
+    const char* key = std::getenv("OPENROUTER_API_KEY");
+
+    std::string api_key = key ? key : "";
+
+    json body =
+    {
+        {"model", "poolside/laguna-xs-2.1:free"},
+        {"messages", messages},
 
         {"tools", json::array({
             {
                 {"type", "function"},
                 {"function", {
                     {"name", "Read"},
-                    {"description", "Read the contents of a file from the filesystem"},
+                    {"description", "Read and return the contents of a file"},
                     {"parameters", {
                         {"type", "object"},
                         {"properties", {
                             {"file_path", {
                                 {"type", "string"},
-                                {"description", "The path of the file to read"}
+                                {"description", "The path to the file to read"}
                             }}
                         }},
                         {"required", json::array({"file_path"})}
                     }}
                 }}
+            } ,
+            {
+                {"type", "function"},
+                {"function", {
+                    {"name", "Write"},
+                    {"description", "Write content to a file"},
+                    {"parameters", {
+                        {"type", "object"},
+                        {"properties", {
+                            {"file_path", {
+                                {"type", "string"},
+                                {"description", "The path to the file to write"}
+                            }},
+                            {"content", {
+                                {"type", "string"},
+                                {"description", "The content to write to the file"}
+                            }}
+                        }},
+                        {"required", json::array({"file_path", "content"})}
+                    }}
+                }}
+            } , 
+            {
+                {"type", "function"},
+                {"function", {
+                    {"name", "Bash"},
+                    {"description", "Execute a Windows shell command and return its stdout"},
+                    {"parameters", {
+                        {"type", "object"},
+                        {"properties", {
+                            {"command", {
+                                {"type", "string"},
+                                {"description", "The command to execute"}
+                            }}
+                        }},
+                        {"required", json::array({"command"})}
+                    }}
+                }}
             }
         })}
+
     };
 
-    cpr::Response response = cpr::Post(
-        cpr::Url{base_url + "/chat/completions"},
-        cpr::Header{
-            {"Authorization", "Bearer " + api_key},
-            {"Content-Type", "application/json"}
+
+    auto response =
+        cpr::Post(
+
+            cpr::Url{
+            "https://openrouter.ai/api/v1/chat/completions"
+            },
+
+
+            cpr::Header{
+
+            {"Authorization",
+            "Bearer "+api_key},
+
+
+            {"Content-Type",
+            "application/json"}
+
+            },
+
+
+            cpr::Body{
+            body.dump()
+            }
+
+        );
+
+    if(response.text.empty())
+    {
+        std::cerr << "Empty response from API!" << std::endl;
+        std::cerr << "Status: " << response.status_code << std::endl;
+        exit(1);
+    }
+
+    return json::parse(response.text);
+
+}
+
+
+
+int main(int argc,char* argv[])
+{
+    if(argc < 3)
+    {
+        std::cerr << "Usage: ClaudeCode -p \"prompt\"\n";
+        return 1;
+    }
+
+    std::string prompt = argv[2];
+
+    json messages =
+    {
+        {
+            {"role","system"},
+            {"content",
+            "You are running on Windows. "
+            "When using the Bash tool, generate Windows CMD commands such as dir, type, cd, copy, move, del, mkdir, rmdir, etc. "
+            "Do not use Linux commands like ls, cat, rm or pwd."}
         },
-        cpr::Body{request_body.dump()}
-    );
 
-    if (response.status_code != 200) {
-        std::cerr << "HTTP error: " << response.status_code << std::endl;
-        return 1;
-    }
+        {
+            {"role", "user"},
+            {"content", prompt}
+        }
 
-    json result = json::parse(response.text);
+    };
 
-    if (!result.contains("choices") || result["choices"].empty()) {
-        std::cerr << "No choices in response" << std::endl;
-        return 1;
-    }
 
-    // You can use print statements as follows for debugging, they'll be visible when running tests.
-    std::cerr << "Logs from your program will appear here!" << std::endl;
+    while(true)
+    {
+        json result = call_llm(messages);
 
-    if (result["choices"][0]["message"]["content"].is_string()) {
-        std::cout << result["choices"][0]["message"]["content"].get<std::string>();
-    }
-    else {
-        std::cout << "Tool call requested\n";
+        auto message = result["choices"][0]["message"];
+
+        messages.push_back(message);
+
+        if(!message.contains("tool_calls"))
+        {
+            if(message.contains("content") && !message["content"].is_null())
+            {
+                std::cout << message["content"].get<std::string>() << std::endl;
+            }
+
+            break;
+        }
+
+        for(auto &tool : message["tool_calls"])
+        {
+            json tool_result = execute_tool(tool);
+
+            messages.push_back( tool_result );
+        }
+
     }
 
     return 0;
